@@ -133,3 +133,58 @@ test.group('RBAC', () => {
     response.assertStatus(204)
   })
 })
+
+test.group('RBAC - users, clients, transactions', () => {
+  const make = (email: string, role: 'ADMIN' | 'MANAGER' | 'FINANCE' | 'USER') =>
+    User.firstOrCreate({ email }, { password: 'password', role })
+
+  test('manager cannot create an ADMIN user (privilege escalation)', async ({ client, assert }) => {
+    const manager = await make('rbac-manager@test.io', 'MANAGER')
+    const response = await client
+      .post('/users')
+      .loginAs(manager)
+      .json({ email: 'escalated@test.io', password: 'password', role: 'ADMIN' })
+
+    response.assertStatus(403)
+    assert.isNull(await User.findBy('email', 'escalated@test.io'))
+  })
+
+  test('manager cannot promote itself via PUT /users/:id', async ({ client, assert }) => {
+    const manager = await make('rbac-manager2@test.io', 'MANAGER')
+    const response = await client
+      .put(`/users/${manager.id}`)
+      .loginAs(manager)
+      .json({ role: 'ADMIN' })
+
+    response.assertStatus(403)
+    await manager.refresh()
+    assert.equal(manager.role, 'MANAGER')
+  })
+
+  test('admin can create users with a role', async ({ client }) => {
+    const admin = await make('rbac-admin@test.io', 'ADMIN')
+    const response = await client
+      .post('/users')
+      .loginAs(admin)
+      .json({ email: 'created-by-admin@test.io', password: 'password', role: 'FINANCE' })
+
+    response.assertStatus(201)
+    response.assertBodyContains({ role: 'FINANCE' })
+  })
+
+  test('plain USER cannot list clients or transactions', async ({ client }) => {
+    const user = await make('rbac-user@test.io', 'USER')
+
+    ;(await client.get('/clients').loginAs(user)).assertStatus(403)
+    ;(await client.get('/clients/1').loginAs(user)).assertStatus(403)
+    ;(await client.get('/transactions').loginAs(user)).assertStatus(403)
+    ;(await client.get('/transactions/1').loginAs(user)).assertStatus(403)
+  })
+
+  test('finance can list clients and transactions', async ({ client }) => {
+    const finance = await make('rbac-finance@test.io', 'FINANCE')
+
+    ;(await client.get('/clients').loginAs(finance)).assertStatus(200)
+    ;(await client.get('/transactions').loginAs(finance)).assertStatus(200)
+  })
+})

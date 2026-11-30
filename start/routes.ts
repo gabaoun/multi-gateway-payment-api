@@ -51,7 +51,7 @@ router
         router.delete('/:id', [UsersController, 'destroy'])
       })
       .prefix('/users')
-      .use(middleware.role(['ADMIN', 'MANAGER']))
+      .use(middleware.role(['ADMIN']))
 
     // Product CRUD
     router

@@ -203,11 +203,11 @@ All routes below require a Bearer token issued by `POST /login`.
 
 | Method   | Route                        | Roles                    | Description                        |
 | :------- | :--------------------------- | :----------------------- | :--------------------------------- |
-| `GET`    | `/users`                     | ADMIN, MANAGER           | List users                         |
-| `POST`   | `/users`                     | ADMIN, MANAGER           | Create user                        |
-| `GET`    | `/users/:id`                 | ADMIN, MANAGER           | Show user                          |
-| `PUT`    | `/users/:id`                 | ADMIN, MANAGER           | Update user                        |
-| `DELETE` | `/users/:id`                 | ADMIN, MANAGER           | Delete user                        |
+| `GET`    | `/users`                     | ADMIN                    | List users                         |
+| `POST`   | `/users`                     | ADMIN                    | Create user                        |
+| `GET`    | `/users/:id`                 | ADMIN                    | Show user                          |
+| `PUT`    | `/users/:id`                 | ADMIN                    | Update user                        |
+| `DELETE` | `/users/:id`                 | ADMIN                    | Delete user                        |
 | `GET`    | `/products`                  | ADMIN, MANAGER, FINANCE  | List products                      |
 | `POST`   | `/products`                  | ADMIN, MANAGER, FINANCE  | Create product                     |
 | `GET`    | `/products/:id`              | ADMIN, MANAGER, FINANCE  | Show product                       |
@@ -215,10 +215,10 @@ All routes below require a Bearer token issued by `POST /login`.
 | `DELETE` | `/products/:id`              | ADMIN, MANAGER, FINANCE  | Delete product                     |
 | `GET`    | `/gateways`                  | ADMIN                    | List gateway configurations        |
 | `PUT`    | `/gateways/:id`              | ADMIN                    | Toggle provider status / priority  |
-| `GET`    | `/clients`                   | Authenticated            | List clients                       |
-| `GET`    | `/clients/:id`               | Authenticated            | Show client                        |
-| `GET`    | `/transactions`              | Authenticated            | Payment listing & auditing         |
-| `GET`    | `/transactions/:id`          | Authenticated            | Show transaction                   |
+| `GET`    | `/clients`                   | ADMIN, MANAGER, FINANCE            | List clients                       |
+| `GET`    | `/clients/:id`               | ADMIN, MANAGER, FINANCE            | Show client                        |
+| `GET`    | `/transactions`              | ADMIN, MANAGER, FINANCE            | Payment listing & auditing         |
+| `GET`    | `/transactions/:id`          | ADMIN, MANAGER, FINANCE            | Show transaction                   |
 | `POST`   | `/transactions/:id/charge_back` | ADMIN, FINANCE         | Process a refund on original gateway|
 
 ### Seeded Access Profiles
@@ -226,9 +226,9 @@ All routes below require a Bearer token issued by `POST /login`.
 | Email                     | Password    | Profile   | Permissions                          |
 | :------------------------ | :---------- | :-------- | :----------------------------------- |
 | `admin@payments.io`       | `password`  | **ADMIN**   | Full system access                 |
-| `manager@payments.io`     | `password`  | **MANAGER** | User & product management          |
+| `manager@payments.io`     | `password`  | **MANAGER** | Product management; client & transaction read access          |
 | `finance@payments.io`     | `password`  | **FINANCE** | Product & refund management        |
-| `user@payments.io`        | `password`  | **USER**    | Purchase processing & history      |
+| `user@payments.io`        | `password`  | **USER**    | Authenticated, but no access to admin resources (purchases are public via `POST /purchase`)      |
 
 ---
 
