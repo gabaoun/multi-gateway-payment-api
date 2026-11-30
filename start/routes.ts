@@ -87,8 +87,12 @@ router
     // Transactions (Purchases) - payment data, same scoping as /clients.
     router
       .group(() => {
-        router.get('/', [TransactionsController, 'index']).use(middleware.role(['ADMIN', 'MANAGER', 'FINANCE']))
-        router.get('/:id', [TransactionsController, 'show']).use(middleware.role(['ADMIN', 'MANAGER', 'FINANCE']))
+        router
+          .get('/', [TransactionsController, 'index'])
+          .use(middleware.role(['ADMIN', 'MANAGER', 'FINANCE']))
+        router
+          .get('/:id', [TransactionsController, 'show'])
+          .use(middleware.role(['ADMIN', 'MANAGER', 'FINANCE']))
         router
           .post('/:id/charge_back', [TransactionsController, 'refund'])
           .use(middleware.role(['ADMIN', 'FINANCE']))

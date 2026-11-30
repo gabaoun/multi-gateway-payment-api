@@ -12,7 +12,7 @@ export default class ProductsController {
     const validator = vine.compile(
       vine.object({
         name: vine.string(),
-        amount: vine.number().positive(),
+        amount: vine.number().positive().withoutDecimals(), // integer cents
       })
     )
 
@@ -33,7 +33,7 @@ export default class ProductsController {
     const validator = vine.compile(
       vine.object({
         name: vine.string().optional(),
-        amount: vine.number().positive().optional(),
+        amount: vine.number().positive().withoutDecimals().optional(), // integer cents
       })
     )
 

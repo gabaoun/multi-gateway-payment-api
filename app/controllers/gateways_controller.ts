@@ -14,7 +14,7 @@ export default class GatewaysController {
     const validator = vine.compile(
       vine.object({
         isActive: vine.boolean().optional(),
-        priority: vine.number().optional(),
+        priority: vine.number().withoutDecimals().min(1).optional(),
       })
     )
 
