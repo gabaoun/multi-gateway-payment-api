@@ -4,22 +4,21 @@
 [![CodeQL Security](https://github.com/gabaoun/multi-gateway-payment-api/actions/workflows/codeql.yml/badge.svg)](https://github.com/gabaoun/multi-gateway-payment-api/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-RESTful payment orchestration engine that routes transactions across multiple payment providers with **automatic failover**, **transactional integrity**, and **role-based access control**. Built with AdonisJS 6 and TypeScript as a resilience study, not a production deployment.
+REST payment API that routes purchases across multiple payment providers with **priority-ordered failover**, persisted transaction outcomes, and **role-based access control**. Built with AdonisJS 6 and TypeScript as a study project against two mock gateways, not a production deployment (see [Known Limitations](#known-limitations)).
 
-The service abstracts external payment gateways behind a unified provider interface, enabling seamless onboarding of new processors, dynamic contingency rules, and consistent auditability of every payment operation.
+External payment gateways sit behind a single `PaymentGateway` interface, so adding a processor means adding one adapter.
 
 ---
 
 ## Core Capabilities
 
-- **Multi-Gateway Orchestration:** Transactions are routed across active providers ordered by priority, maximizing approval rates and eliminating single points of failure.
-- **Automatic Failover:** On gateway timeout or downstream error, the engine retries the operation against backup providers without user intervention.
-- **Chargeback Management:** Refunds are executed on the exact gateway that processed the original transaction, preserving financial traceability.
-- **Transaction State Machine:** Every purchase moves through a strict state model (`PENDING → PAID | FAILED`) inside a single database transaction.
-- **Dynamic Pricing:** Cart totals are recomputed server-side from persisted product records — client-submitted totals are never trusted.
-- **RBAC Security Model:** Bearer-token authentication plus role-scoped authorization (ADMIN, MANAGER, FINANCE, USER) across all administrative routes.
-- **Stateless Merchant Auth (OAuth2 client-credentials + JWT):** external/server-to-server consumers exchange a `client_id`/`client_secret` for a scope-claimed JWT (`POST /merchant/token`), separate from the staff session/opaque-token guard - see [Security & Compliance](#security--compliance).
-- **Full Test Environment:** Dockerized mock gateways simulate provider failures for deterministic validation of the fallback logic.
+- **Priority failover:** active gateways are tried in ascending `priority` order; if one returns an error or times out (10s per HTTP call), the next one is tried within the same request. There is no per-gateway retry or circuit breaker.
+- **Persisted outcomes:** a purchase is saved as `PENDING` before any gateway call, the gateway calls run with no DB transaction open, and the result is saved as `PAID` (with gateway id and external id) or `FAILED`. Failed attempts stay in the database.
+- **Refunds on the original gateway:** `POST /transactions/:id/charge_back` refunds through the gateway that charged the purchase. The row is locked with `SELECT ... FOR UPDATE` and must be `PAID`, so two concurrent refunds of the same purchase cannot both reach the gateway.
+- **Idempotency-Key on `/purchase`:** optional `Idempotency-Key` header (max 128 chars, unique column). Repeating a key returns the original `PAID` transaction; a key whose earlier attempt is `PENDING` or `FAILED` gets `409`. The request body is not compared against the original.
+- **Server-side pricing in integer cents:** totals are recomputed from stored product prices (integer cents); product amounts and quantities must be integers.
+- **Staff RBAC:** `POST /login` issues opaque DB-backed access tokens that expire after 1 day; routes are gated by role (ADMIN, MANAGER, FINANCE, USER).
+- **Merchant auth (OAuth2 client-credentials + JWT):** a server-to-server caller exchanges `client_id`/`client_secret` for a 1-hour HS256 JWT with a `scopes` claim (`POST /merchant/token`); merchant routes require the matching scope. See [Security](#security).
 
 ---
 
@@ -34,7 +33,7 @@ The service abstracts external payment gateways behind a unified provider interf
 | HTTP Client      | Axios                                        |
 | Authentication   | `@adonisjs/auth` (token + session guards) + custom JWT (merchant API) |
 | Security         | Shield (HSTS, X-Frame DENY) + CORS + rate limiting + scope-based authorization |
-| Testing          | Japa 5 (functional tests via `@japa/api-client`) |
+| Testing          | Japa 5 (unit tests + functional tests via `@japa/api-client`) |
 | Logging          | pino + pino-pretty                          |
 | Infrastructure   | Docker & Docker Compose                      |
 
@@ -45,9 +44,9 @@ The service abstracts external payment gateways behind a unified provider interf
 ### Design Patterns
 
 - **Strategy Pattern:** Each payment provider implements the `PaymentGateway` interface (`pay`, `refund`), isolating external contracts from core business logic. New gateways are onboarded by adding a single adapter.
-- **Service Layer:** Payment orchestration, fee/discount calculation, and gateway selection live in isolated, unit-testable services (`PaymentService`).
-- **Failover Loop:** Gateway selection is driven by `isActive` status and a numeric priority — the service iterates the candidate list until a transaction is authorized.
-- **Data Modeling:** Normalized relational schema with dynamic transaction-to-gateway mappings to support multi-item cart purchases and per-transaction provider references.
+- **Service Layer:** total calculation, gateway selection and the failover loop live in `PaymentService`, not in controllers.
+- **Failover Loop:** gateway selection is driven by `isActive` and a numeric priority; the service iterates the candidate list until one gateway authorizes the charge.
+- **Data Modeling:** relational schema with a `transaction_products` pivot for multi-item carts and a per-transaction reference to the gateway that charged it.
 
 ### Payment Flow
 
@@ -59,17 +58,16 @@ POST /purchase ──► VineJS validation
   │
   ▼
 PaymentService
-  ├── Create/load client
-  ├── Recompute total from DB products
-  ├── Open DB transaction
-  ├── Create transaction (PENDING)
+  ├── Recompute total from DB products (integer cents)
+  ├── DB trx 1: create/load client, create transaction (PENDING), attach products ──► commit
   │
-  ├── for each active gateway (priority order):
+  ├── no DB transaction open:
+  │   for each active gateway (priority order):
   │       ├── GatewayAdapter.pay()
-  │       ├── success ──► PAID + store gateway_id + external_id ──► commit
+  │       ├── success ──► stop
   │       └── failure ──► try next gateway
   │
-  └── all gateways failed ──► FAILED ──► commit
+  └── DB trx 2: PAID + gateway_id + external_id, or FAILED ──► commit
 ```
 
 ### Project Structure
@@ -89,7 +87,7 @@ multi-gateway-payment-api/
 │   │       └── gateway_two.ts
 │   └── validators/           # VineJS schemas
 ├── start/routes.ts           # Route definitions + role guards
-├── tests/                    # Functional tests (Japa)
+├── tests/                    # Unit tests (JWT, scope, rate limit) + functional tests (Japa)
 └── docker-compose.yml        # API + MySQL + gateway mocks
 ```
 
@@ -125,7 +123,7 @@ docker exec -it payment_app node ace db:seed
 
 ### Running Tests
 
-The functional test suite validates the critical purchase flow and the fallback behavior when the primary gateway is unavailable:
+Unit tests (JWT service, scope middleware, rate limiter) need no database. Functional tests (purchase, fallback, refund, RBAC, Idempotency-Key) need the MySQL and gateway-mock containers:
 
 ```bash
 docker exec -it payment_app node ace test
@@ -162,20 +160,20 @@ Copy `.env.example` to `.env` and adjust the values for your environment.
 
 ---
 
-## Security & Compliance
+## Security
 
 Two independent authentication boundaries, matched to who's calling:
 
-- **Staff (internal admin panel):** `POST /login` issues an opaque, DB-backed access token (`@adonisjs/auth` `tokensGuard`) tied to a `User` row with a fixed role (ADMIN, MANAGER, FINANCE, USER). Authorization is role-based (`role_middleware.ts`).
-- **Merchants (server-to-server integration):** `POST /merchant/token` implements an OAuth2 **client-credentials grant** - a `client_id`/`client_secret` pair (no user record) exchanged for a short-lived, stateless **JWT** carrying a `scopes` claim (`app/services/jwt_service.ts`). Authorization is scope-based (`scope_middleware.ts`, e.g. `merchant:read`), checked independently of the staff role system - a merchant token can never satisfy a `role_middleware` check and vice versa.
+- **Staff (internal admin panel):** `POST /login` issues an opaque, DB-backed access token (`@adonisjs/auth` `tokensGuard`, expires after 1 day) tied to a `User` row with a fixed role (ADMIN, MANAGER, FINANCE, USER). Authorization is role-based (`role_middleware.ts`). Only ADMIN can create users or change roles.
+- **Merchants (server-to-server integration):** `POST /merchant/token` implements the OAuth2 **client-credentials grant**: a single `client_id`/`client_secret` pair configured in env (no user record) is exchanged for an HS256 **JWT** (1h expiry, issuer-checked) carrying a `scopes` claim (`app/services/jwt_service.ts`). Credentials are compared in constant time. Merchant routes require the scope declared on the route (`scope_middleware.ts`, currently only `merchant:read`), independently of the staff role system: a merchant token never satisfies `role_middleware` and vice versa.
 
 OWASP API Security Top 10 mitigations applied to the merchant surface:
 
 | Risk | Mitigation |
 | :--- | :--- |
-| **API4:2023 Unrestricted Resource Consumption** | `rate_limit_middleware.ts` - fixed-window limiter (10 req/60s on `/merchant/token`) blocks brute-force credential guessing. In-memory by design (see the module's own doc comment on the single-instance limitation). |
+| **API4:2023 Unrestricted Resource Consumption** | `rate_limit_middleware.ts` - fixed-window per-IP limiter (10 req/60s on `/merchant/token`, 5 req/60s on `/purchase`) slows credential guessing and card testing. In-memory by design (see the module's own doc comment on the single-instance limitation). |
 | **API5:2023 Broken Function Level Authorization** | `scope_middleware.ts` denies any request whose JWT `scopes` claim doesn't cover the route's required scope, independent of the token being otherwise valid. |
-| **API2:2023 Broken Authentication** | JWTs are signed (`JWT_SECRET`), issuer-checked, and short-lived (1h `expires_in`); `jwt_auth_middleware.ts` rejects expired or tampered tokens with a 401 before any handler runs. |
+| **API2:2023 Broken Authentication** | JWTs are HS256-signed (`JWT_SECRET`, algorithm pinned on verify), issuer-checked, and short-lived (1h); `jwt_auth_middleware.ts` rejects expired or tampered tokens with a 401 before any handler runs. |
 
 ---
 
@@ -186,7 +184,7 @@ OWASP API Security Top 10 mitigations applied to the merchant surface:
 | Method | Route                              | Description                                  |
 | :----- | :--------------------------------- | :------------------------------------------- |
 | `POST` | `/login`                           | Authenticate and issue an access token       |
-| `POST` | `/purchase`                        | Process a purchase (automatic failover logic)|
+| `POST` | `/purchase`                        | Process a purchase (priority failover, optional `Idempotency-Key`, rate-limited) |
 | `POST` | `/merchant/token`                  | OAuth2 client-credentials grant → scoped JWT (rate-limited) |
 
 ### Merchant Endpoints
@@ -195,7 +193,7 @@ Require a Bearer JWT issued by `POST /merchant/token`, checked against the route
 
 | Method | Route                   | Required scope   | Description          |
 | :----- | :----------------------- | :--------------- | :-------------------- |
-| `GET`  | `/merchant/transactions` | `merchant:read`  | Payment listing (read-only) |
+| `GET`  | `/merchant/transactions` | `merchant:read`  | Payment listing (read-only, all transactions; see limitations) |
 
 ### Authenticated Endpoints
 
@@ -215,26 +213,33 @@ All routes below require a Bearer token issued by `POST /login`.
 | `DELETE` | `/products/:id`              | ADMIN, MANAGER, FINANCE  | Delete product                     |
 | `GET`    | `/gateways`                  | ADMIN                    | List gateway configurations        |
 | `PUT`    | `/gateways/:id`              | ADMIN                    | Toggle provider status / priority  |
-| `GET`    | `/clients`                   | ADMIN, MANAGER, FINANCE            | List clients                       |
-| `GET`    | `/clients/:id`               | ADMIN, MANAGER, FINANCE            | Show client                        |
-| `GET`    | `/transactions`              | ADMIN, MANAGER, FINANCE            | Payment listing & auditing         |
-| `GET`    | `/transactions/:id`          | ADMIN, MANAGER, FINANCE            | Show transaction                   |
+| `GET`    | `/clients`                   | ADMIN, MANAGER, FINANCE  | List clients                       |
+| `GET`    | `/clients/:id`               | ADMIN, MANAGER, FINANCE  | Show client                        |
+| `GET`    | `/transactions`              | ADMIN, MANAGER, FINANCE  | Payment listing                    |
+| `GET`    | `/transactions/:id`          | ADMIN, MANAGER, FINANCE  | Show transaction                   |
 | `POST`   | `/transactions/:id/charge_back` | ADMIN, FINANCE         | Process a refund on original gateway|
 
 ### Seeded Access Profiles
 
 | Email                     | Password    | Profile   | Permissions                          |
 | :------------------------ | :---------- | :-------- | :----------------------------------- |
-| `admin@payments.io`       | `password`  | **ADMIN**   | Full system access                 |
-| `manager@payments.io`     | `password`  | **MANAGER** | Product management; client & transaction read access          |
-| `finance@payments.io`     | `password`  | **FINANCE** | Product & refund management        |
-| `user@payments.io`        | `password`  | **USER**    | Authenticated, but no access to admin resources (purchases are public via `POST /purchase`)      |
+| `admin@payments.io`       | `password`  | **ADMIN**   | Full system access, user management |
+| `manager@payments.io`     | `password`  | **MANAGER** | Products; read clients & transactions |
+| `finance@payments.io`     | `password`  | **FINANCE** | Products; read clients & transactions; refunds |
+| `user@payments.io`        | `password`  | **USER**    | No access to admin resources (`POST /purchase` is public) |
 
 ---
 
+## Known Limitations
+
+- **Single merchant credential, no tenant isolation:** the merchant `client_id`/`client_secret` come from env (compared in constant time, not stored hashed in a database), and `GET /merchant/transactions` returns every transaction, not only one merchant's.
+- **Refund holds a row lock during the gateway call:** this serializes concurrent refunds of the same purchase, at the cost of keeping a DB transaction open for the refund HTTP call. If the process dies after the gateway refunds but before commit, the row stays `PAID`.
+- **Crash between charge and save:** if the process dies after a gateway approves a charge but before the `PAID` update commits, the row stays `PENDING`. There is no reconciliation job.
+- **In-memory rate limiter:** per process, so limits do not hold across multiple instances.
+- **Mock gateways only:** both adapters target the bundled mock providers.
+
 ## Roadmap
 
-- **Idempotency keys** for safe retries of `/purchase` under network failures.
 - **Webhook notifications** for asynchronous gateway confirmations.
 - **Circuit-breaker** with cooldown tracking per gateway to avoid retrying known-down providers.
 - **Observability:** structured request tracing and payment-metric dashboards.
