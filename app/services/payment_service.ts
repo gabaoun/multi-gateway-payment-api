@@ -29,54 +29,51 @@ export class PaymentService {
       throw new Error('No payment gateways configured or active')
     }
 
-    // Use transaction for database operations
-    const transaction = await db.transaction(async (trx) => {
-      const client = await this.getOrCreateClient(customer, trx)
-      const transactionModel = await this.createPendingTransaction(
-        client.id,
-        amount,
-        payment.cardNumber,
-        trx
-      )
-      await this.attachProductsToTransaction(transactionModel, payment.products, trx)
-
-      const paymentRequest = this.buildPaymentRequest(client, payment, amount)
-
-      let success = false
-      let lastError = 'Unknown error'
-
-      for (const gatewayModel of activeGateways) {
-        const instance = this.gatewayInstances[gatewayModel.name]
-        if (!instance) continue
-
-        try {
-          const result = await instance.pay(paymentRequest)
-
-          if (result.success) {
-            await this.finalizeTransaction(
-              transactionModel,
-              gatewayModel.id,
-              result.externalId!,
-              trx
-            )
-            success = true
-            break
-          }
-          lastError = result.error || 'Payment failed'
-        } catch (e) {
-          lastError = e.message
-        }
-      }
-
-      if (!success) {
-        await this.markTransactionAsFailed(transactionModel, trx)
-        throw new Error(`Payment processing failed: ${lastError}`)
-      }
-
-      return transactionModel
+    // Phase 1: persist the PENDING row (client, transaction, products) and commit it
+    // before any external call, so no DB transaction is held open during gateway I/O.
+    const { client, transactionModel } = await db.transaction(async (trx) => {
+      const c = await this.getOrCreateClient(customer, trx)
+      const t = await this.createPendingTransaction(c.id, amount, payment.cardNumber, trx)
+      await this.attachProductsToTransaction(t, payment.products, trx)
+      return { client: c, transactionModel: t }
     })
 
-    return transaction
+    // Phase 2: call the gateways outside of any DB transaction.
+    const paymentRequest = this.buildPaymentRequest(client, payment, amount)
+    let paid: { gatewayId: number; externalId: string } | null = null
+    let lastError = 'Unknown error'
+
+    for (const gatewayModel of activeGateways) {
+      const instance = this.gatewayInstances[gatewayModel.name]
+      if (!instance) continue
+
+      try {
+        const result = await instance.pay(paymentRequest)
+
+        if (result.success) {
+          paid = { gatewayId: gatewayModel.id, externalId: result.externalId! }
+          break
+        }
+        lastError = result.error || 'Payment failed'
+      } catch (e) {
+        lastError = e.message
+      }
+    }
+
+    // Phase 3: short transaction that records the outcome (PAID or FAILED).
+    await db.transaction(async (trx) => {
+      if (paid) {
+        await this.finalizeTransaction(transactionModel, paid.gatewayId, paid.externalId, trx)
+      } else {
+        await this.markTransactionAsFailed(transactionModel, trx)
+      }
+    })
+
+    if (!paid) {
+      throw new Error(`Payment processing failed: ${lastError}`)
+    }
+
+    return transactionModel
   }
 
   /**
@@ -96,22 +93,24 @@ export class PaymentService {
    * Refunds a paid transaction using the gateway that processed it.
    */
   public async refund(transactionId: number) {
-    const transaction = await Transaction.query()
-      .where('id', transactionId)
-      .preload('gateway')
-      .firstOrFail()
-
-    if (transaction.status !== 'PAID') {
-      throw new Error('Only paid transactions can be refunded')
-    }
-
-    const instance = this.gatewayInstances[transaction.gateway?.name || '']
-    if (!instance || !transaction.gateway) {
-      throw new Error('Gateway implementation not found for refund')
-    }
-
     return await db.transaction(async (trx) => {
-      transaction.useTransaction(trx)
+      // Row lock: concurrent refunds of the same transaction serialize here, and the
+      // second one sees REFUNDED and is rejected instead of refunding twice.
+      const transaction = await Transaction.query({ client: trx })
+        .where('id', transactionId)
+        .forUpdate()
+        .preload('gateway')
+        .firstOrFail()
+
+      if (transaction.status !== 'PAID') {
+        throw new Error('Only paid transactions can be refunded')
+      }
+
+      const instance = this.gatewayInstances[transaction.gateway?.name || '']
+      if (!instance || !transaction.gateway) {
+        throw new Error('Gateway implementation not found for refund')
+      }
+
       const result = await instance.refund(transaction.externalId!)
 
       if (result.success) {

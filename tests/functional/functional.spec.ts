@@ -2,6 +2,8 @@ import { test } from '@japa/runner'
 import User from '#models/user'
 import Product from '#models/product'
 import Gateway from '#models/gateway'
+import Transaction from '#models/transaction'
+import { PaymentService } from '#services/payment_service'
 
 test.group('Auth', () => {
   test('login with valid credentials', async ({ client }) => {
@@ -175,16 +177,74 @@ test.group('RBAC - users, clients, transactions', () => {
   test('plain USER cannot list clients or transactions', async ({ client }) => {
     const user = await make('rbac-user@test.io', 'USER')
 
-    ;(await client.get('/clients').loginAs(user)).assertStatus(403)
-    ;(await client.get('/clients/1').loginAs(user)).assertStatus(403)
-    ;(await client.get('/transactions').loginAs(user)).assertStatus(403)
-    ;(await client.get('/transactions/1').loginAs(user)).assertStatus(403)
+    const res179 = await client.get('/clients').loginAs(user)
+    res179.assertStatus(403)
+    const res181 = await client.get('/clients/1').loginAs(user)
+    res181.assertStatus(403)
+    const res183 = await client.get('/transactions').loginAs(user)
+    res183.assertStatus(403)
+    const res185 = await client.get('/transactions/1').loginAs(user)
+    res185.assertStatus(403)
   })
 
   test('finance can list clients and transactions', async ({ client }) => {
     const finance = await make('rbac-finance@test.io', 'FINANCE')
 
-    ;(await client.get('/clients').loginAs(finance)).assertStatus(200)
-    ;(await client.get('/transactions').loginAs(finance)).assertStatus(200)
+    const res192 = await client.get('/clients').loginAs(finance)
+    res192.assertStatus(200)
+    const res194 = await client.get('/transactions').loginAs(finance)
+    res194.assertStatus(200)
+  })
+})
+
+test.group('PaymentService (stubbed gateways)', (group) => {
+  let product: Product
+
+  group.setup(async () => {
+    product = await Product.firstOrCreate({ name: 'Stub Product' }, { amount: 500 })
+    await Gateway.firstOrCreate({ name: 'Gateway 1' }, { isActive: true, priority: 1 })
+    await Gateway.firstOrCreate({ name: 'Gateway 2' }, { isActive: true, priority: 2 })
+  })
+
+  const customer = { name: 'Stub', email: 'stub@email.com' }
+  const card = { cardNumber: '5569000000006063', cvv: '010' }
+
+  test('persists FAILED when every gateway fails', async ({ assert }) => {
+    const service = new PaymentService() as any
+    const failing = { pay: async () => ({ success: false, error: 'declined' }) }
+    service.gatewayInstances = { 'Gateway 1': failing, 'Gateway 2': failing }
+
+    await assert.rejects(
+      () =>
+        service.processPayment(customer, { ...card, products: [{ id: product.id, quantity: 1 }] }),
+      /Payment processing failed: declined/
+    )
+
+    const last = await Transaction.query().orderBy('id', 'desc').firstOrFail()
+    assert.equal(last.status, 'FAILED')
+  })
+
+  test('concurrent refunds only refund once', async ({ assert }) => {
+    const service = new PaymentService() as any
+    let refundCalls = 0
+    const ok = {
+      pay: async () => ({ success: true, externalId: 'ext-race' }),
+      refund: async () => {
+        refundCalls++
+        await new Promise((r) => setTimeout(r, 100))
+        return { success: true }
+      },
+    }
+    service.gatewayInstances = { 'Gateway 1': ok, 'Gateway 2': ok }
+
+    const tx = await service.processPayment(customer, {
+      ...card,
+      products: [{ id: product.id, quantity: 1 }],
+    })
+
+    const results = await Promise.allSettled([service.refund(tx.id), service.refund(tx.id)])
+
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+    assert.equal(refundCalls, 1)
   })
 })
