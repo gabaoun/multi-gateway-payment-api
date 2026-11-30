@@ -1,7 +1,7 @@
 import { type HttpContext } from '@adonisjs/core/http'
 import vine from '@vinejs/vine'
 import env from '#start/env'
-import { JwtService } from '#services/jwt_service'
+import { JwtService, safeEqual } from '#services/jwt_service'
 
 /**
  * OAuth2 client-credentials-grant-style exchange for merchant/server-to-server
@@ -26,7 +26,10 @@ export default class MerchantAuthController {
     const expectedId = env.get('MERCHANT_CLIENT_ID')
     const expectedSecret = env.get('MERCHANT_CLIENT_SECRET').release()
 
-    if (clientId !== expectedId || clientSecret !== expectedSecret) {
+    // Evaluate both comparisons (no short-circuit) in constant time.
+    const idOk = safeEqual(clientId, expectedId)
+    const secretOk = safeEqual(clientSecret, expectedSecret)
+    if (!idOk || !secretOk) {
       return response.unauthorized({ error: 'invalid_client' })
     }
 

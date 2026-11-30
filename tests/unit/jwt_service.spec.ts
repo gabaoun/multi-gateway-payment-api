@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import jwt from 'jsonwebtoken'
-import { JwtService } from '#services/jwt_service'
+import env from '#start/env'
+import { JwtService, safeEqual } from '#services/jwt_service'
 
 test.group('JwtService', () => {
   test('signs and verifies a round-trip token, preserving claims', ({ assert }) => {
@@ -33,5 +34,24 @@ test.group('JwtService', () => {
     )
 
     assert.throws(() => JwtService.verify(token))
+  })
+})
+
+test.group('JwtService algorithm pinning and safeEqual', () => {
+  test('rejects a token signed with a different HMAC algorithm', ({ assert }) => {
+    const token = jwt.sign(
+      { sub: 'demo-merchant', scopes: ['merchant:read'] },
+      env.get('JWT_SECRET').release(),
+      { issuer: 'multi-gateway-payment-api', algorithm: 'HS512' }
+    )
+
+    assert.throws(() => JwtService.verify(token))
+  })
+
+  test('safeEqual matches only identical strings', ({ assert }) => {
+    assert.isTrue(safeEqual('secret-value', 'secret-value'))
+    assert.isFalse(safeEqual('secret-value', 'secret-valuX'))
+    assert.isFalse(safeEqual('short', 'a-much-longer-value'))
+    assert.isFalse(safeEqual('', 'x'))
   })
 })
