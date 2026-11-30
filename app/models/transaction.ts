@@ -18,6 +18,9 @@ export default class Transaction extends BaseModel {
   @column({ columnName: 'external_id' })
   declare externalId: string | null
 
+  @column({ columnName: 'idempotency_key', serializeAs: null })
+  declare idempotencyKey: string | null
+
   @column()
   declare status: 'PENDING' | 'PAID' | 'FAILED' | 'REFUNDED'
 

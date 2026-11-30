@@ -32,14 +32,35 @@ export default class TransactionsController {
 
     const payload = await request.validateUsing(schema)
 
+    const idempotencyKey = request.header('idempotency-key')?.trim() || undefined
+    if (idempotencyKey && idempotencyKey.length > 128) {
+      return response.badRequest({ message: 'Idempotency-Key must be at most 128 characters' })
+    }
+
+    if (idempotencyKey) {
+      const existing = await Transaction.findBy('idempotencyKey', idempotencyKey)
+      if (existing) {
+        if (existing.status === 'PAID') return response.ok(existing)
+        return response.conflict({
+          message: `A request with this Idempotency-Key already exists (status ${existing.status}); use a new key to retry`,
+        })
+      }
+    }
+
     try {
-      const transaction = await this.paymentService.processPayment(payload.client, {
-        ...payload.payment,
-        products: payload.products,
-      })
+      const transaction = await this.paymentService.processPayment(
+        payload.client,
+        { ...payload.payment, products: payload.products },
+        idempotencyKey
+      )
 
       return response.ok(transaction)
     } catch (e) {
+      if (e.code === 'ER_DUP_ENTRY' && idempotencyKey) {
+        return response.conflict({
+          message: 'A request with this Idempotency-Key is already in progress',
+        })
+      }
       return response.badRequest({ message: e.message })
     }
   }

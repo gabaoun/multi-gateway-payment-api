@@ -136,6 +136,31 @@ test.group('RBAC', () => {
   })
 })
 
+test.group('Idempotency-Key', () => {
+  test('repeating a purchase with the same key returns the same transaction', async ({
+    client,
+    assert,
+  }) => {
+    const product = await Product.firstOrCreate({ name: 'Idem Product' }, { amount: 700 })
+    await Gateway.firstOrCreate({ name: 'Gateway 1' }, { isActive: true, priority: 1 })
+    const body = {
+      client: { name: 'Idem', email: 'idem@email.com' },
+      payment: { cardNumber: '5569000000006063', cvv: '010' },
+      products: [{ id: product.id, quantity: 1 }],
+    }
+    const key = `idem-${Date.now()}`
+
+    const first = await client.post('/purchase').header('Idempotency-Key', key).json(body)
+    first.assertStatus(200)
+    const second = await client.post('/purchase').header('Idempotency-Key', key).json(body)
+    second.assertStatus(200)
+
+    assert.equal(second.body().id, first.body().id)
+    const count = await Transaction.query().where('idempotencyKey', key)
+    assert.lengthOf(count, 1)
+  })
+})
+
 test.group('RBAC - users, clients, transactions', () => {
   const make = (email: string, role: 'ADMIN' | 'MANAGER' | 'FINANCE' | 'USER') =>
     User.firstOrCreate({ email }, { password: 'password', role })

@@ -20,7 +20,8 @@ export class PaymentService {
    */
   public async processPayment(
     customer: { name: string; email: string },
-    payment: { cardNumber: string; cvv: string; products: { id: number; quantity: number }[] }
+    payment: { cardNumber: string; cvv: string; products: { id: number; quantity: number }[] },
+    idempotencyKey?: string
   ) {
     const amount = await this.calculateTotal(payment.products)
     const activeGateways = await this.getActiveGatewaysSortedByPriority()
@@ -33,7 +34,13 @@ export class PaymentService {
     // before any external call, so no DB transaction is held open during gateway I/O.
     const { client, transactionModel } = await db.transaction(async (trx) => {
       const c = await this.getOrCreateClient(customer, trx)
-      const t = await this.createPendingTransaction(c.id, amount, payment.cardNumber, trx)
+      const t = await this.createPendingTransaction(
+        c.id,
+        amount,
+        payment.cardNumber,
+        trx,
+        idempotencyKey
+      )
       await this.attachProductsToTransaction(t, payment.products, trx)
       return { client: c, transactionModel: t }
     })
@@ -139,7 +146,8 @@ export class PaymentService {
     clientId: number,
     amount: number,
     cardNumber: string,
-    trx?: any
+    trx?: any,
+    idempotencyKey?: string
   ) {
     const transaction = new Transaction()
     transaction.fill({
@@ -147,6 +155,7 @@ export class PaymentService {
       amount,
       status: 'PENDING',
       cardLastNumbers: cardNumber.slice(-4),
+      idempotencyKey: idempotencyKey ?? null,
     })
     if (trx) transaction.useTransaction(trx)
     await transaction.save()
