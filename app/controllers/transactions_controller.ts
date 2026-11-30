@@ -23,7 +23,7 @@ export default class TransactionsController {
           .array(
             vine.object({
               id: vine.number(),
-              quantity: vine.number().positive(),
+              quantity: vine.number().positive().withoutDecimals(),
             })
           )
           .minLength(1),
